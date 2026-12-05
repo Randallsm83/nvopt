@@ -3,10 +3,13 @@ mod config;
 mod export;
 mod hw;
 mod library;
+mod lossless;
 mod models;
+mod nvops;
 mod pcgw;
 mod recommend;
 mod drs;
+mod rtss;
 mod search;
 mod ui;
 
@@ -20,6 +23,7 @@ use ratatui::prelude::*;
 use std::io::stdout;
 
 use app::{App, AppMode};
+use models::OptimizationPreset;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -43,15 +47,20 @@ async fn main() -> Result<()> {
     };
 
     // Detect games
-    eprintln!("Scanning Steam library...");
-    let games = library::detect_steam_games(&config.steam_paths).unwrap_or_else(|e| {
-        eprintln!("Warning: Steam library scan failed: {e}");
-        Vec::new()
-    });
-    eprintln!("  Found {} games", games.len());
+    eprintln!("Scanning game libraries...");
+    let games = library::detect_all_games(&config);
+    let steam = games.iter().filter(|g| g.platform == models::GamePlatform::Steam).count();
+    let epic  = games.iter().filter(|g| g.platform == models::GamePlatform::Epic).count();
+    let gog   = games.iter().filter(|g| g.platform == models::GamePlatform::Gog).count();
+    eprintln!("  Found {} games (Steam: {steam}, Epic: {epic}, GOG: {gog})", games.len());
+
+    // Scan NVIDIA OPS data on disk
+    eprintln!("Scanning NVIDIA OPS profiles...");
+    let nvops_index = nvops::NvOpsIndex::scan();
+    eprintln!("  Found {} game profiles", nvops_index.games.len());
 
     // Create app
-    let mut app = App::new(config, hw, games);
+    let mut app = App::new(config, hw, games, nvops_index);
 
     // Setup terminal
     enable_raw_mode()?;
@@ -85,6 +94,8 @@ async fn run_loop(
                 match &app.mode {
                     AppMode::Search => match key.code {
                         KeyCode::Enter => {
+                            app.status_message = format!("Searching for '{}'...", app.search_input);
+                            terminal.draw(|f| ui::draw(f, app))?;
                             app.execute_search().await;
                         }
                         KeyCode::Esc => {
@@ -115,6 +126,10 @@ async fn run_loop(
                             app.enter_search();
                         }
                         KeyCode::Enter => {
+                            if let Some(g) = app.selected_game() {
+                                app.status_message = format!("⟳ Fetching info for {}...", g.name);
+                                terminal.draw(|f| ui::draw(f, app))?;
+                            }
                             app.fetch_capabilities_for_selected().await;
                         }
                         KeyCode::Char('p') => {
@@ -138,15 +153,43 @@ async fn run_loop(
                         KeyCode::Char('o') => {
                             app.open_pcgw();
                         }
+                        KeyCode::Char('+') | KeyCode::Char('=') => {
+                            app.adjust_ops_tier(1);
+                        }
+                        KeyCode::Char('-') => {
+                            app.adjust_ops_tier(-1);
+                        }
+                        KeyCode::Char('1') => {
+                            app.apply_preset_to_selected(OptimizationPreset::Competitive);
+                        }
+                        KeyCode::Char('2') => {
+                            app.apply_preset_to_selected(OptimizationPreset::Performance);
+                        }
+                        KeyCode::Char('3') => {
+                            app.apply_preset_to_selected(OptimizationPreset::Balanced);
+                        }
+                        KeyCode::Char('4') => {
+                            app.apply_preset_to_selected(OptimizationPreset::Quality);
+                        }
                         KeyCode::Char('r') => {
-                            // Re-fetch capabilities for selected
-                            let idx = app.selected_index;
-                            let list = app.active_list_mut();
-                            if let Some(g) = list.get_mut(idx) {
-                                g.capabilities = None;
-                                g.recommendations = None;
+                            // Force re-fetch: bust PCGW cache and clear all data
+                            if let Some(g) = app.selected_game() {
+                                app.status_message = format!("⟳ Re-fetching info for {}...", g.name);
+                                terminal.draw(|f| ui::draw(f, app))?;
                             }
-                            app.fetch_capabilities_for_selected().await;
+                            app.force_refresh_selected().await;
+                        }
+                        KeyCode::Char('I') => {
+                            // Inject display resolution into NVIDIA OPS metadata
+                            app.inject_resolution_to_nvidia();
+                        }
+                        KeyCode::Char('t') => {
+                            // Set RTSS FPS cap (refresh_hz - 3 for G-Sync)
+                            app.apply_rtss_for_selected();
+                        }
+                        KeyCode::Char('T') => {
+                            // Clear RTSS FPS cap
+                            app.clear_rtss_for_selected();
                         }
                         _ => {}
                     },

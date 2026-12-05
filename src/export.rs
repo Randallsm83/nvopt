@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::models::{DrsProfile, Game};
 
 /// Export NVIDIA Profile Inspector .nip format (XML) for given games.
-/// Prefers real DRS profiles; falls back to legacy recommendations only if DRS is missing.
+/// Uses nvopt's generated driver settings template when present.
 pub fn export_nip(games: &[&Game], output_path: &Path) -> Result<()> {
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-16\"?>\n");
     xml.push_str("<ArrayOfProfile>\n");

@@ -18,6 +18,10 @@ pub struct AppConfig {
     pub prefer_dlss: bool,
     #[serde(default = "default_cache_ttl_hours")]
     pub cache_ttl_hours: u64,
+    /// Override the detected display resolution for OPS lookups.
+    /// Format: "WIDTHxHEIGHT" (e.g. "7680x2160"). Omit or set to "" to auto-detect.
+    #[serde(default)]
+    pub resolution_override: Option<String>,
 }
 
 fn default_target_fps() -> u32 {
@@ -39,8 +43,26 @@ impl Default for AppConfig {
             target_fps: default_target_fps(),
             prefer_dlss: default_prefer_dlss(),
             cache_ttl_hours: default_cache_ttl_hours(),
+            resolution_override: None,
         }
     }
+}
+
+/// Parse a "WIDTHxHEIGHT" string into (u32, u32).
+pub fn parse_resolution_override(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = s.split('x').collect();
+    if parts.len() == 2 {
+        let w: u32 = parts[0].parse().ok()?;
+        let h: u32 = parts[1].parse().ok()?;
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    None
 }
 
 pub fn config_dir() -> PathBuf {
