@@ -27,3 +27,4 @@ thiserror = "2"
 anyhow = "1"
 dirs = "6"
 winreg = "0.55"
+quick-xml = { version = "0.37", features = ["serialize"] }

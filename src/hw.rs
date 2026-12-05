@@ -4,10 +4,13 @@ use std::process::Command;
 use crate::models::{GpuTier, HardwareProfile};
 
 pub fn detect_hardware() -> Result<HardwareProfile> {
+    // GPU is critical — if we can't detect it, bail
     let (gpu_name, gpu_vram_mb, driver_version) = detect_gpu()?;
-    let cpu_name = detect_cpu()?;
-    let ram_total_mb = detect_ram()?;
+    // Display is critical for resolution-based recommendations
     let (res, refresh) = detect_display()?;
+    // CPU and RAM are nice-to-have; don't let them kill detection
+    let cpu_name = detect_cpu().unwrap_or_else(|_| "Unknown CPU".to_string());
+    let ram_total_mb = detect_ram().unwrap_or(0);
     let gpu_tier = GpuTier::from_gpu_name(&gpu_name, gpu_vram_mb);
 
     Ok(HardwareProfile {
@@ -46,18 +49,39 @@ fn detect_gpu() -> Result<(String, u32, String)> {
 }
 
 fn detect_cpu() -> Result<String> {
-    let output = Command::new("wmic")
-        .args(["cpu", "get", "name", "/value"])
-        .output()
-        .context("Failed to query CPU info")?;
+    // Try Get-CimInstance first (modern), fall back to wmic (deprecated)
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name",
+        ])
+        .output();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let line = line.trim();
-        if let Some(val) = line.strip_prefix("Name=") {
-            return Ok(val.trim().to_string());
+    if let Ok(out) = output {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.is_empty() {
+            return Ok(name);
         }
     }
+
+    // Fallback: wmic (may not exist on newer Windows)
+    if let Ok(out) = Command::new("wmic")
+        .args(["cpu", "get", "name", "/value"])
+        .output()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            let line = line.trim();
+            if let Some(val) = line.strip_prefix("Name=") {
+                let val = val.trim();
+                if !val.is_empty() {
+                    return Ok(val.to_string());
+                }
+            }
+        }
+    }
+
     Ok("Unknown CPU".to_string())
 }
 
@@ -77,7 +101,31 @@ fn detect_ram() -> Result<u64> {
 }
 
 fn detect_display() -> Result<((u32, u32), u32)> {
-    // Try nvidia-smi first for resolution info
+    // Use Win32_VideoController for native (physical) resolution — not DPI-scaled.
+    // PrimaryScreen.Bounds returns DPI-scaled values (e.g. 6144x1728 for a
+    // 7680x2160 display at 125% scaling), which is wrong for OPS lookups.
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            r#"$vc = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1; "$($vc.CurrentHorizontalResolution)x$($vc.CurrentVerticalResolution)x$($vc.CurrentRefreshRate)""#,
+        ])
+        .output();
+
+    if let Ok(out) = output {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parts: Vec<&str> = stdout.trim().split('x').collect();
+        if parts.len() == 3 {
+            let w: u32 = parts[0].parse().unwrap_or(0);
+            let h: u32 = parts[1].parse().unwrap_or(0);
+            let r: u32 = parts[2].parse().unwrap_or(60);
+            if w > 0 && h > 0 {
+                return Ok(((w, h), r));
+            }
+        }
+    }
+
+    // Fallback: PrimaryScreen.Bounds (DPI-scaled, but better than nothing)
     let output = Command::new("powershell")
         .args([
             "-NoProfile",
@@ -105,36 +153,7 @@ fn detect_display() -> Result<((u32, u32), u32)> {
         (2560, 1440)
     };
 
-    // Try to get refresh rate
-    let refresh_output = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            r#"
-            $dm = Get-CimInstance -ClassName Win32_VideoController | Select-Object -First 1
-            $freq = (Get-CimInstance -ClassName Win32_DesktopMonitor | Select-Object -First 1).ScreenHeight
-            # Fallback to registry
-            $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration'
-            if (Test-Path $path) {
-                $configs = Get-ChildItem $path -Recurse -ErrorAction SilentlyContinue
-                foreach ($c in $configs) {
-                    $vsr = $c.GetValue('VSyncFreq.Numerator')
-                    if ($vsr -and $vsr -gt 0) { Write-Output $vsr; return }
-                }
-            }
-            Write-Output "60"
-            "#,
-        ])
-        .output();
-
-    let refresh: u32 = if let Ok(out) = refresh_output {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        stdout.trim().lines().next().unwrap_or("60").parse().unwrap_or(60)
-    } else {
-        60
-    };
-
-    Ok(((width, height), refresh))
+    Ok(((width, height), 60))
 }
 
 impl std::fmt::Display for HardwareProfile {

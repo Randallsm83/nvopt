@@ -48,6 +48,9 @@ impl GameSearch {
                 capabilities: None,
                 recommendations: None,
                 drs_profile: None,
+                nvops_profile: None,
+                rtss_fps_limit: None,
+                ls_profile_title: None,
             })
             .collect();
 

@@ -17,6 +17,7 @@ There is no README. This file is the project's primary documentation.
 - **winreg 0.55** — Windows registry access (hardware detection, DRS export)
 - **anyhow + thiserror** — error handling (anyhow for application errors, thiserror reserved for library-style domain errors)
 - **dirs 6** — XDG / platform-aware config paths
+- **quick-xml 0.37** — Lossless Scaling `Settings.xml` profiles
 
 ## Platform constraint
 
@@ -45,11 +46,14 @@ src/
 ├── models.rs      # core types: HardwareProfile, GpuTier, Game, GameCapabilities, DrsProfile, DrsSetting, etc.
 ├── config.rs      # AppConfig, load/save under platform config dir; cache_dir() helper
 ├── hw.rs          # hardware detection (GPU, CPU, display) — shells out to system tools
-├── library.rs     # Steam library scan (multiple library paths supported)
+├── library.rs     # game library scans: Steam (multiple library paths), Epic manifests, GOG goggame-*.info
 ├── search.rs      # game search across detected library
 ├── pcgw.rs        # PCGamingWiki API client; cached responses under cache_dir()
 ├── recommend.rs   # pure function: (HardwareProfile, GameCapabilities) → RecommendedSettings
 ├── drs.rs         # NVAPI Setting IDs (from NvApiDriverSettings.h) → DrsProfile/DrsSetting
+├── nvops.rs       # NVIDIA App optimal-settings (OPS) index: quality tiers per game, picked by display resolution
+├── rtss.rs        # RTSS per-exe profiles: read, write, set or clear an FPS limit
+├── lossless.rs    # Lossless Scaling profiles in Settings.xml; frame generation recommendation
 └── export.rs      # write DRS profile to disk (used by the user to apply via NVIDIA Profile Inspector)
 ```
 

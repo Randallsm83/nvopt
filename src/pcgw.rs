@@ -17,6 +17,7 @@ impl PcgwClient {
         Self {
             http: reqwest::Client::builder()
                 .user_agent("nvopt/0.1 (game-settings-optimizer)")
+                .timeout(std::time::Duration::from_secs(15))
                 .build()
                 .unwrap_or_default(),
             cache_ttl: std::time::Duration::from_secs(cache_ttl_hours * 3600),
@@ -41,25 +42,41 @@ impl PcgwClient {
     }
 
     async fn query_pcgw(&self, steam_app_id: u32) -> Result<Option<GameCapabilities>> {
-        let url = format!(
-            "{}?action=cargoquery\
-            &tables=Infobox_game,Video\
-            &fields=Infobox_game._pageName=Page,\
-            Infobox_game.Developers,\
-            Video.4K_Ultra_HD,\
-            Video.HDR,\
-            Video.Ultrawidescreen,\
-            Video.Ray_tracing,\
-            Video.Upscaling,\
-            Video.Frame_gen\
-            &join_on=Infobox_game._pageID=Video._pageID\
-            &where=Infobox_game.Steam_AppID HOLDS \"{}\"\
-            &format=json",
-            PCGW_API, steam_app_id
-        );
+        let fields = [
+            "Infobox_game._pageName=Page",
+            "Infobox_game.Developers",
+            "Video.4K_Ultra_HD",
+            "Video.HDR",
+            "Video.Ultrawidescreen",
+            "Video.Ray_tracing",
+            "Video.Upscaling",
+            "Video.Frame_gen",
+        ]
+        .join(",");
 
-        let resp = self.http.get(&url).send().await?;
-        let body: CargoResponse = resp.json().await?;
+        let where_clause = format!("Infobox_game.Steam_AppID HOLDS \"{steam_app_id}\"");
+
+        let resp = self
+            .http
+            .get(PCGW_API)
+            .query(&[
+                ("action", "cargoquery"),
+                ("tables", "Infobox_game,Video"),
+                ("fields", fields.as_str()),
+                ("join_on", "Infobox_game._pageID=Video._pageID"),
+                ("where", where_clause.as_str()),
+                ("format", "json"),
+            ])
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            anyhow::bail!("PCGW returned HTTP {status} for AppID {steam_app_id}");
+        }
+
+        let body: CargoResponse = resp.json().await
+            .map_err(|e| anyhow::anyhow!("PCGW parse error for AppID {steam_app_id}: {e}"))?;
 
         if body.cargoquery.is_empty() {
             return Ok(None);
@@ -114,9 +131,17 @@ impl PcgwClient {
             supports_dlss: Some(has_dlss),
             supports_fsr: Some(has_fsr),
             supports_frame_gen: Some(has_frame_gen),
+            // API table not joined (risks INNER JOIN dropping results);
+            // graphics_api = None means DRS correctly excludes OpenGL settings
             graphics_api: None,
             pcgw_url,
         }))
+    }
+
+    /// Delete the cached data for a game so the next fetch hits the network.
+    pub fn bust_cache(&self, steam_app_id: u32) {
+        let path = self.cache_path(steam_app_id);
+        let _ = std::fs::remove_file(path);
     }
 
     fn cache_path(&self, steam_app_id: u32) -> PathBuf {
@@ -149,6 +174,39 @@ impl PcgwClient {
         if let Ok(json) = serde_json::to_string_pretty(caps) {
             let _ = std::fs::write(path, json);
         }
+    }
+}
+
+/// Build a human-readable graphics API string from PCGW's API table fields.
+/// E.g. "Direct3D 11, 12" or "Vulkan, OpenGL 4.5"
+/// Currently unused — API table can't be safely joined (INNER JOIN drops games without API data).
+/// Will be used once we add a separate API-only query.
+#[allow(dead_code)]
+fn parse_graphics_api(
+    row: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(dx) = row.get("Direct3D versions").and_then(|v| v.as_str()) {
+        if !dx.is_empty() {
+            parts.push(format!("Direct3D {dx}"));
+        }
+    }
+    if let Some(vk) = row.get("Vulkan versions").and_then(|v| v.as_str()) {
+        if !vk.is_empty() {
+            parts.push(format!("Vulkan {vk}"));
+        }
+    }
+    if let Some(gl) = row.get("OpenGL versions").and_then(|v| v.as_str()) {
+        if !gl.is_empty() {
+            parts.push(format!("OpenGL {gl}"));
+        }
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
     }
 }
 
